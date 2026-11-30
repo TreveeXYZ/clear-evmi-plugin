@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -182,16 +183,29 @@ func handleTransfer(tx *sql.Tx, log exporter.LogEvent, k contractKind) error {
 	// before this Transfer lands, so the day's row would carry the gross
 	// figure as NAV if the mint were the last event of the day: snapshot
 	// again once the supply is in.
+	//
+	// A reserve's own share is normally left alone: its mint or burn comes just
+	// ahead of the flow event of the same transaction, which snapshots with
+	// both in. Not so when the Transfer came through a source that watches the
+	// routers (see recordTransfer): that source has its own cursor, so the
+	// Transfer can land after the flow event, or after later events of the
+	// reserve. Then the supply is snapshotted here as well.
 	resnapshot := func() error {
-		if k != iouKind {
-			return nil
+		switch k {
+		case iouKind:
+			var reserve string
+			err := tx.QueryRow("SELECT reserve FROM clear_reserve_assets WHERE chain_id = $1 AND iou = $2 LIMIT 1", chainID, owner).Scan(&reserve)
+			if err != nil || reserve == "" {
+				return nil // an IOU no reserve-asset row claims yet: nothing to value
+			}
+			return resnapshotReserveValue(tx, reserve, log)
+		case baseReserveKind, metaReserveKind:
+			if classify(log.ContractName) != unknownKind {
+				return nil // the reserve's own source: the flow event snapshots
+			}
+			return resnapshotReserveValue(tx, owner, log)
 		}
-		var reserve string
-		err := tx.QueryRow("SELECT reserve FROM clear_reserve_assets WHERE chain_id = $1 AND iou = $2 LIMIT 1", chainID, owner).Scan(&reserve)
-		if err != nil || reserve == "" {
-			return nil // an IOU no reserve-asset row claims yet: nothing to value
-		}
-		return snapshotReserveValue(tx, reserve, log)
+		return nil
 	}
 
 	switch {
@@ -351,6 +365,43 @@ func applyReserveAmounts(tx *sql.Tx, chainID uint64, reserve, amountsArg string,
 	return nil
 }
 
+// setActivityAmounts stores, on the activity row of a base reserve's balanced
+// deposit or withdrawal, what moved per asset: the event's positional amounts[]
+// resolved to their tokens, as [{"asset","amount"}] in the tokens' own units.
+// Positions the registry cannot name and zero amounts are left out; nothing to
+// say leaves the column NULL.
+func setActivityAmounts(tx *sql.Tx, log exporter.LogEvent, reserve, amountsArg string) error {
+	amounts, err := splitArrayArg(amountsArg)
+	if err != nil {
+		return fmt.Errorf("amounts array: %w", err)
+	}
+	if len(amounts) == 0 {
+		return nil
+	}
+	byPos, err := reserveAssetsByPosition(tx, log.ChainId, reserve)
+	if err != nil {
+		return err
+	}
+	type leg struct {
+		Asset  string `json:"asset"`
+		Amount string `json:"amount"`
+	}
+	legs := make([]leg, 0, len(amounts))
+	for i, amt := range amounts {
+		if asset := byPos[i]; asset != "" && strings.Trim(amt, "0") != "" {
+			legs = append(legs, leg{Asset: asset, Amount: amt})
+		}
+	}
+	if len(legs) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(legs)
+	if err != nil {
+		return err
+	}
+	return exec(tx, `UPDATE clear_reserve_activity SET amounts = $2::jsonb WHERE id = $1`, log.Id, string(raw))
+}
+
 // snapshotReserveValue writes the reserve's daily value point for charting:
 // total_assets = Σ balance*10^(18-decimals) (par-valued gross holdings, 18-dec —
 // the contract's totalAssets()) and total_supply (LP supply), bucketed by the UTC
@@ -358,6 +409,30 @@ func applyReserveAmounts(tx *sql.Tx, chainID uint64, reserve, amountsArg string,
 // highest-block snapshot so each day holds its end-of-day value. Base reserves
 // only. Call it after this event's balances/supply are applied.
 func snapshotReserveValue(tx *sql.Tx, reserve string, log exporter.LogEvent) error {
+	return snapshotReserveValueAt(tx, log.ChainId, reserve, log.BlockNumber, log.BlockTimestamp)
+}
+
+// resnapshotReserveValue snapshots a reserve after a supply change that may have
+// reached the plugin behind later events of the same reserve. The day's row keeps
+// the highest block it has seen, so a snapshot dated at an older block would be
+// dropped and the row would keep the supply it was taken with. The figures are
+// always the state as it stands, so when the reserve already has a later row,
+// that row is the one rewritten, under its own block.
+func resnapshotReserveValue(tx *sql.Tx, reserve string, log exporter.LogEvent) error {
+	block, ts := log.BlockNumber, log.BlockTimestamp
+	var lastBlock, lastTs sql.NullInt64
+	err := tx.QueryRow(`SELECT block_number, block_timestamp FROM clear_reserve_value_history
+WHERE chain_id = $1 AND reserve = $2 ORDER BY block_number DESC LIMIT 1`, log.ChainId, reserve).Scan(&lastBlock, &lastTs)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && lastBlock.Valid && lastTs.Valid && uint64(lastBlock.Int64) > block {
+		block, ts = uint64(lastBlock.Int64), uint64(lastTs.Int64)
+	}
+	return snapshotReserveValueAt(tx, log.ChainId, reserve, block, ts)
+}
+
+func snapshotReserveValueAt(tx *sql.Tx, chainID uint64, reserve string, block, ts uint64) error {
 	_, err := tx.Exec(`INSERT INTO clear_reserve_value_history
 (chain_id, reserve, day, block_number, block_timestamp, total_assets, iou_debt, nav, total_supply)
 SELECT v.chain_id, v.address, (to_timestamp($2) AT TIME ZONE 'UTC')::date, $3, $2,
@@ -372,11 +447,11 @@ ON CONFLICT (chain_id, reserve, day) DO UPDATE SET
   nav = EXCLUDED.nav,
   total_supply = EXCLUDED.total_supply
 WHERE clear_reserve_value_history.block_number <= EXCLUDED.block_number`,
-		reserve, log.BlockTimestamp, log.BlockNumber, log.ChainId)
+		reserve, ts, block, chainID)
 	if err != nil {
 		return err
 	}
-	return snapshotReserveAssets(tx, reserve, log)
+	return snapshotReserveAssets(tx, chainID, reserve, block, ts)
 }
 
 // snapshotReserveAssets is the per-asset companion of snapshotReserveValue:
@@ -384,7 +459,7 @@ WHERE clear_reserve_value_history.block_number <= EXCLUDED.block_number`,
 // stand, valued with the same expressions clear_reserve_values uses — par for
 // a token (at its redemption price when the oracle has one), the base
 // reserve's NAV per share for a bLP leg.
-func snapshotReserveAssets(tx *sql.Tx, reserve string, log exporter.LogEvent) error {
+func snapshotReserveAssets(tx *sql.Tx, chainID uint64, reserve string, block, ts uint64) error {
 	_, err := tx.Exec(`INSERT INTO clear_reserve_asset_history
 (chain_id, reserve, asset, day, block_number, block_timestamp, decimals, balance, iou_supply, value, iou_value)
 SELECT a.chain_id, a.reserve, a.asset, (to_timestamp($2) AT TIME ZONE 'UTC')::date, $3, $2,
@@ -413,7 +488,7 @@ ON CONFLICT (chain_id, reserve, asset, day) DO UPDATE SET
   value = EXCLUDED.value,
   iou_value = EXCLUDED.iou_value
 WHERE clear_reserve_asset_history.block_number <= EXCLUDED.block_number`,
-		reserve, log.BlockTimestamp, log.BlockNumber, log.ChainId)
+		reserve, ts, block, chainID)
 	return err
 }
 
@@ -421,11 +496,42 @@ WHERE clear_reserve_asset_history.block_number <= EXCLUDED.block_number`,
 
 func insertActivity(tx *sql.Tx, log exporter.LogEvent, reserve, action, caller, receiver, asset, amount, amount2, fee, lp string) error {
 	return exec(tx, `INSERT INTO clear_reserve_activity
-(id, chain_id, reserve, block_number, log_index, tx_hash, action, caller, receiver, asset, amount, amount2, fee, lp)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+(id, chain_id, reserve, block_number, log_index, tx_hash, action, caller, receiver, asset, amount, amount2, fee, lp, tx_from)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 ON CONFLICT (id) DO NOTHING`,
 		log.Id, log.ChainId, reserve, log.BlockNumber, log.LogIndex, log.TransactionHash, action,
-		nullEmpty(caller), nullEmpty(receiver), nullEmpty(asset), amount, amount2, fee, lp)
+		nullEmpty(caller), nullEmpty(receiver), nullEmpty(asset), amount, amount2, fee, lp,
+		nullEmpty(normAddr(log.TransactionFrom)))
+}
+
+// recordTransfer keeps an ERC20 Transfer in clear_token_transfers. The token is
+// whatever contract emitted the log: a reserve share, an IOU or a pool share the
+// plugin tracks (every transfer of those arrives, from the token's own source), or
+// a plain stablecoin, of which only the transfers into or out of a Clear router
+// arrive (the sources that watch the routers ask the node for nothing else). The
+// plugin does not need to know which addresses are routers: readers tell a
+// router's transfers apart, and an outside account from a hop's own movement.
+// Zero-value transfers say nothing and are left out.
+func recordTransfer(tx *sql.Tx, log exporter.LogEvent) error {
+	if log.EventName != "Transfer" {
+		return nil
+	}
+	from := normAddr(firstArg(log.Args, "from", "sender", "src", "_from"))
+	to := normAddr(firstArg(log.Args, "to", "receiver", "dst", "_to"))
+	val := firstArg(log.Args, "value", "amount", "wad", "_value")
+	if from == "" || to == "" || strings.Trim(val, "0") == "" {
+		return nil
+	}
+	var ts sql.NullInt64
+	if log.BlockTimestamp > 0 {
+		ts = sql.NullInt64{Int64: int64(log.BlockTimestamp), Valid: true}
+	}
+	return exec(tx, `INSERT INTO clear_token_transfers
+(id, chain_id, block_number, log_index, block_timestamp, tx_hash, tx_from, token, from_address, to_address, amount)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ON CONFLICT (id) DO NOTHING`,
+		log.Id, log.ChainId, log.BlockNumber, log.LogIndex, ts, log.TransactionHash,
+		nullEmpty(normAddr(log.TransactionFrom)), normAddr(log.Address), from, to, val)
 }
 
 func nullEmpty(s string) sql.NullString {
@@ -458,8 +564,13 @@ func handleReserveDeposit(tx *sql.Tx, log exporter.LogEvent, k contractKind) err
 		if err := applyMetaAmounts(tx, log.ChainId, reserve, a, false, log.BlockNumber); err != nil {
 			return err
 		}
-	} else if err := applyReserveAmounts(tx, log.ChainId, reserve, a["amounts"], false, log.BlockNumber); err != nil {
-		return err
+	} else {
+		if err := applyReserveAmounts(tx, log.ChainId, reserve, a["amounts"], false, log.BlockNumber); err != nil {
+			return err
+		}
+		if err := setActivityAmounts(tx, log, reserve, a["amounts"]); err != nil {
+			return err
+		}
 	}
 	if err := snapshotReserveValue(tx, reserve, log); err != nil {
 		return err
@@ -480,8 +591,13 @@ func handleReserveWithdraw(tx *sql.Tx, log exporter.LogEvent, k contractKind) er
 		if err := applyMetaAmounts(tx, log.ChainId, reserve, a, true, log.BlockNumber); err != nil {
 			return err
 		}
-	} else if err := applyReserveAmounts(tx, log.ChainId, reserve, a["amounts"], true, log.BlockNumber); err != nil {
-		return err
+	} else {
+		if err := applyReserveAmounts(tx, log.ChainId, reserve, a["amounts"], true, log.BlockNumber); err != nil {
+			return err
+		}
+		if err := setActivityAmounts(tx, log, reserve, a["amounts"]); err != nil {
+			return err
+		}
 	}
 	if err := snapshotReserveValue(tx, reserve, log); err != nil {
 		return err
@@ -641,12 +757,13 @@ func handleReserveSwap(tx *sql.Tx, log exporter.LogEvent, k contractKind) error 
 	}
 	if err := exec(tx, `INSERT INTO clear_reserve_swaps
 (id, chain_id, reserve, block_number, log_index, tx_hash, trader, token_in, token_out, recipient,
- amount_in, amount_out, iou_total, trader_iou, treasury_iou, lp_iou)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+ amount_in, amount_out, iou_total, trader_iou, treasury_iou, lp_iou, tx_from)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 ON CONFLICT (id) DO NOTHING`,
 		log.Id, log.ChainId, reserve, log.BlockNumber, log.LogIndex, log.TransactionHash,
 		normAddr(a["trader"]), normAddr(a["tokenIn"]), normAddr(a["tokenOut"]), normAddr(a["recipient"]),
-		num(a, "amountIn"), num(a, "amountOut"), num(a, "iouTotal"), num(a, "traderIOU"), num(a, "treasuryIOU"), num(a, "lpIOU")); err != nil {
+		num(a, "amountIn"), num(a, "amountOut"), num(a, "iouTotal"), num(a, "traderIOU"), num(a, "treasuryIOU"), num(a, "lpIOU"),
+		nullEmpty(normAddr(log.TransactionFrom))); err != nil {
 		return err
 	}
 	// amountIn of tokenIn received, amountOut of tokenOut paid out. The IOU
@@ -713,12 +830,13 @@ func handleCurveSwap(tx *sql.Tx, log exporter.LogEvent, underlying bool) error {
 		return err
 	}
 	if err := exec(tx, `INSERT INTO clear_curve_swaps
-(id, chain_id, pool, block_number, log_index, tx_hash, buyer, sold_id, tokens_sold, bought_id, tokens_bought, underlying)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+(id, chain_id, pool, block_number, log_index, tx_hash, buyer, sold_id, tokens_sold, bought_id, tokens_bought, underlying, tx_from)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 ON CONFLICT (id) DO NOTHING`,
 		log.Id, log.ChainId, pool, log.BlockNumber, log.LogIndex, log.TransactionHash,
 		normAddr(a["buyer"]), num(a, "sold_id"), num(a, "tokens_sold"),
-		num(a, "bought_id"), num(a, "tokens_bought"), underlying); err != nil {
+		num(a, "bought_id"), num(a, "tokens_bought"), underlying,
+		nullEmpty(normAddr(log.TransactionFrom))); err != nil {
 		return err
 	}
 	return exec(tx, `UPDATE clear_curve_pools SET swap_count = swap_count + 1, last_block = $3 WHERE chain_id = $1 AND address = $2`,
@@ -741,14 +859,15 @@ func handleCurveLiquidity(tx *sql.Tx, log exporter.LogEvent, kind string) error 
 	}
 	return exec(tx, `INSERT INTO clear_curve_liquidity
 (id, chain_id, pool, block_number, log_index, tx_hash, provider, kind,
- token_amounts, fees, token_id, token_amount, coin_amount, invariant, token_supply)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+ token_amounts, fees, token_id, token_amount, coin_amount, invariant, token_supply, tx_from)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 ON CONFLICT (id) DO NOTHING`,
 		log.Id, log.ChainId, pool, log.BlockNumber, log.LogIndex, log.TransactionHash,
 		normAddr(a["provider"]), kind,
 		tokenAmounts, fees,
 		nullNum(a, "token_id"), nullNum(a, "token_amount"), nullNum(a, "coin_amount"),
-		nullNum(a, "invariant"), nullNum(a, "token_supply"))
+		nullNum(a, "invariant"), nullNum(a, "token_supply"),
+		nullEmpty(normAddr(log.TransactionFrom)))
 }
 
 // numOrZero normalizes an amount that may be absent to "0".

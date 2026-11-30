@@ -69,6 +69,10 @@
       {
         "contractName": "PythOracleAdapter",
         "content": "[{\"type\":\"event\",\"name\":\"AssetMaxConfidenceBpsUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"asset\",\"type\":\"address\",\"indexed\":true},{\"name\":\"maxConfidenceBps\",\"type\":\"uint256\",\"indexed\":false}]},{\"type\":\"event\",\"name\":\"MaxConfidenceBpsUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"maxConfidenceBps\",\"type\":\"uint256\",\"indexed\":false}]},{\"type\":\"event\",\"name\":\"MaxPriceAgeUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"maxPriceAge\",\"type\":\"uint256\",\"indexed\":false}]},{\"type\":\"event\",\"name\":\"OracleUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"oracle\",\"type\":\"address\",\"indexed\":true}]},{\"type\":\"event\",\"name\":\"PriceIdSet\",\"anonymous\":false,\"inputs\":[{\"name\":\"asset\",\"type\":\"address\",\"indexed\":true},{\"name\":\"priceId\",\"type\":\"bytes32\",\"indexed\":false}]},{\"type\":\"event\",\"name\":\"PriceUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"asset\",\"type\":\"address\",\"indexed\":true},{\"name\":\"price\",\"type\":\"uint256\",\"indexed\":false},{\"name\":\"publishTime\",\"type\":\"uint256\",\"indexed\":false}]},{\"type\":\"event\",\"name\":\"PythUpdated\",\"anonymous\":false,\"inputs\":[{\"name\":\"pyth\",\"type\":\"address\",\"indexed\":true}]}]"
+      },
+      {
+        "contractName": "ERC20Transfer",
+        "content": "[{\"anonymous\": false, \"inputs\": [{\"indexed\": true, \"internalType\": \"address\", \"name\": \"from\", \"type\": \"address\"}, {\"indexed\": true, \"internalType\": \"address\", \"name\": \"to\", \"type\": \"address\"}, {\"indexed\": false, \"internalType\": \"uint256\", \"name\": \"value\", \"type\": \"uint256\"}], \"name\": \"Transfer\", \"type\": \"event\"}]"
       }
     ],
     "stores": [
@@ -172,6 +176,56 @@
         "enabled": true,
         "startBlock": 0,
         "address": "0x0000000000000000000000000000000000000005"
+      },
+      {
+        "pipeline": "clear",
+        "abi": "ERC20Transfer",
+        "type": "TOPIC",
+        "enabled": true,
+        "startBlock": 0,
+        "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "topicFilters": [
+          "0x0000000000000000000000000000000000000000000000000000000000000009"
+        ],
+        "_comment": "ERC20 transfers out of ClearBatchRouter (0x0000000000000000000000000000000000000009), whatever the token: what a routed swap pulled from its caller and paid its recipient"
+      },
+      {
+        "pipeline": "clear",
+        "abi": "ERC20Transfer",
+        "type": "TOPIC",
+        "enabled": true,
+        "startBlock": 0,
+        "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "topicFilters": [
+          "",
+          "0x0000000000000000000000000000000000000000000000000000000000000009"
+        ],
+        "_comment": "ERC20 transfers into ClearBatchRouter (0x0000000000000000000000000000000000000009), whatever the token: what a routed swap pulled from its caller and paid its recipient"
+      },
+      {
+        "pipeline": "clear",
+        "abi": "ERC20Transfer",
+        "type": "TOPIC",
+        "enabled": true,
+        "startBlock": 0,
+        "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "topicFilters": [
+          "0x000000000000000000000000000000000000000000000000000000000000000a"
+        ],
+        "_comment": "ERC20 transfers out of ClearAlphaFeeRouter (0x000000000000000000000000000000000000000a), whatever the token: what a routed swap pulled from its caller and paid its recipient"
+      },
+      {
+        "pipeline": "clear",
+        "abi": "ERC20Transfer",
+        "type": "TOPIC",
+        "enabled": true,
+        "startBlock": 0,
+        "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "topicFilters": [
+          "",
+          "0x000000000000000000000000000000000000000000000000000000000000000a"
+        ],
+        "_comment": "ERC20 transfers into ClearAlphaFeeRouter (0x000000000000000000000000000000000000000a), whatever the token: what a routed swap pulled from its caller and paid its recipient"
       }
     ],
     "exporters": [

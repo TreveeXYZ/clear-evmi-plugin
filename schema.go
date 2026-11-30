@@ -241,6 +241,12 @@ CREATE TABLE IF NOT EXISTS clear_reserve_swaps (
     lp_iou       NUMERIC
 );
 CREATE INDEX IF NOT EXISTS clear_reserve_swaps_reserve_block ON clear_reserve_swaps (chain_id, reserve, block_number);
+-- tx_from is the account that signed the transaction. A swap sent through a router
+-- names the router as trader and recipient, so this is the only column of the row
+-- that leads back to a person. NULL on rows written before the column existed.
+ALTER TABLE clear_reserve_swaps ADD COLUMN IF NOT EXISTS tx_from TEXT;
+CREATE INDEX IF NOT EXISTS clear_reserve_swaps_tx_from ON clear_reserve_swaps (chain_id, tx_from);
+CREATE INDEX IF NOT EXISTS clear_reserve_swaps_tx_hash ON clear_reserve_swaps (chain_id, tx_hash);
 
 -- Everything else that happens on a reserve (deposits, withdrawals, rebalances,
 -- IOU mint/redeem, flash loans) as a unified activity log.
@@ -262,6 +268,45 @@ CREATE TABLE IF NOT EXISTS clear_reserve_activity (
 );
 CREATE INDEX IF NOT EXISTS clear_reserve_activity_reserve_block ON clear_reserve_activity (chain_id, reserve, block_number);
 CREATE INDEX IF NOT EXISTS clear_reserve_activity_action ON clear_reserve_activity (chain_id, action);
+-- tx_from: the account that signed the transaction (see clear_reserve_swaps).
+-- amounts: what a balanced deposit or withdrawal moved on a base reserve, one
+-- {"asset","amount"} per asset in the token's own units. The event carries them as
+-- a positional array, which the row's scalar columns cannot hold. NULL on every
+-- other action and on rows written before the column existed.
+ALTER TABLE clear_reserve_activity ADD COLUMN IF NOT EXISTS tx_from TEXT;
+ALTER TABLE clear_reserve_activity ADD COLUMN IF NOT EXISTS amounts JSONB;
+CREATE INDEX IF NOT EXISTS clear_reserve_activity_tx_from ON clear_reserve_activity (chain_id, tx_from);
+CREATE INDEX IF NOT EXISTS clear_reserve_activity_tx_hash ON clear_reserve_activity (chain_id, tx_hash);
+
+-- Every ERC20 transfer the indexer delivers. For the tokens the protocol issues
+-- (reserve shares, IOUs, pool shares) that is every transfer, from the token's own
+-- source. For a plain stablecoin it is only the transfers into or out of a Clear
+-- router, which the sources watching the routers ask the node for.
+--
+-- This is the one place a routed swap can be attributed: the reserves' own events
+-- name the router, but a router holds nothing between calls, so what an outside
+-- account sends it is what that account paid, and what it sends an outside account
+-- is what that account received, whatever the route did in between. The hops' own
+-- movements (router to reserve, pool to router, IOU mints) are here too; a reader
+-- tells them apart by the other side being a tracked contract or the zero address.
+-- Idempotent on the event id.
+CREATE TABLE IF NOT EXISTS clear_token_transfers (
+    id              TEXT PRIMARY KEY,
+    chain_id        BIGINT NOT NULL,
+    block_number    BIGINT NOT NULL,
+    log_index       BIGINT NOT NULL,
+    block_timestamp BIGINT,
+    tx_hash         TEXT,
+    tx_from         TEXT,
+    token           TEXT NOT NULL,
+    from_address    TEXT NOT NULL,
+    to_address      TEXT NOT NULL,
+    amount          NUMERIC NOT NULL
+);
+CREATE INDEX IF NOT EXISTS clear_token_transfers_from ON clear_token_transfers (chain_id, from_address);
+CREATE INDEX IF NOT EXISTS clear_token_transfers_to ON clear_token_transfers (chain_id, to_address);
+CREATE INDEX IF NOT EXISTS clear_token_transfers_tx_from ON clear_token_transfers (chain_id, tx_from);
+CREATE INDEX IF NOT EXISTS clear_token_transfers_tx_hash ON clear_token_transfers (chain_id, tx_hash);
 
 -- IOU tokens (ERC20 clone per asset per reserve). total_supply is derived from the
 -- zero-address Transfer decomposition; treasury_fees is the cumulative treasury cut
@@ -454,6 +499,9 @@ CREATE TABLE IF NOT EXISTS clear_curve_swaps (
     underlying    BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX IF NOT EXISTS clear_curve_swaps_pool_block ON clear_curve_swaps (chain_id, pool, block_number);
+ALTER TABLE clear_curve_swaps ADD COLUMN IF NOT EXISTS tx_from TEXT;
+CREATE INDEX IF NOT EXISTS clear_curve_swaps_buyer ON clear_curve_swaps (chain_id, buyer);
+CREATE INDEX IF NOT EXISTS clear_curve_swaps_tx_hash ON clear_curve_swaps (chain_id, tx_hash);
 
 -- Curve liquidity history (Add / Remove / RemoveOne / RemoveImbalance). The
 -- token_amounts/fees arrays are stored as JSON (evmi serializes uint256[] as a
@@ -476,6 +524,8 @@ CREATE TABLE IF NOT EXISTS clear_curve_liquidity (
     token_supply  NUMERIC
 );
 CREATE INDEX IF NOT EXISTS clear_curve_liquidity_pool_block ON clear_curve_liquidity (chain_id, pool, block_number);
+ALTER TABLE clear_curve_liquidity ADD COLUMN IF NOT EXISTS tx_from TEXT;
+CREATE INDEX IF NOT EXISTS clear_curve_liquidity_provider ON clear_curve_liquidity (chain_id, provider);
 
 -- Reserve valuation, in normalized 18-decimal units. Two layers, because a meta
 -- reserve's BaseLP leg is priced off the BASE reserve's NAV/share and redemption

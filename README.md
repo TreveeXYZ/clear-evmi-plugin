@@ -26,8 +26,9 @@ registered for indexing through the host API — see
 | `clear_reserve_lp_balances` | `(reserve, holder) → balance` — every LP holder |
 | `clear_reserve_assets` | reserve's assets + their IOU token and `iou_supply` (from `AssetAdded`); for a **meta** reserve, its two legs with each leg's target `weight` in bps |
 | `clear_reserve_token_balances` | a reserve's physical ERC20 holdings per asset (base reserves per asset, meta reserves per leg), reconstructed from event token-flows |
-| `clear_reserve_swaps` | depeg `Swap` history (amounts + IOU split) |
-| `clear_reserve_activity` | deposits, withdrawals, single-asset ops, rebalances, IOU mint/redeem, flash loans |
+| `clear_reserve_swaps` | depeg `Swap` history (amounts + IOU split), with `tx_from`, the account that signed the transaction |
+| `clear_reserve_activity` | deposits, withdrawals, single-asset ops, rebalances, IOU mint/redeem, flash loans, with `tx_from`, for a base reserve's balanced deposit or withdrawal the per-asset `amounts`, and for a rebalance its output token (`asset2`) |
+| `clear_token_transfers` | every ERC20 `Transfer` delivered: all of them for the tokens the protocol issues (reserve shares, IOUs, pool shares), and for a plain stablecoin the ones into or out of a Clear router. This is where a swap sent through a router is attributed to the account that paid and the one that received |
 | `clear_reserve_value_history` | daily end-of-day `total_assets` / `iou_debt` / `nav` / `total_supply` per reserve, both types (for TVL and share-price charts) |
 | `clear_reserve_par_values`, `clear_reserve_values` | *views* — live reserve valuation mirroring each contract's own views; a meta reserve's BaseLP leg is priced at the base reserve's NAV/share |
 | `clear_iou_tokens` / `clear_iou_balances` | IOU supply, cumulative `treasury_fees`, and per-holder balances |
@@ -37,8 +38,8 @@ registered for indexing through the host API — see
 | `clear_curve_pools` | per pool: `lp_supply`, `swap_count`, the reserve / base pool / paired coin it was deployed for, plus `name`/`symbol`/`decimals`/`amplification`/`fee`/`implementation`/`is_meta` read back when the Curve factory announced it |
 | `clear_curve_pool_coins` | `(pool, position) → coin, decimals` — a pool's coins in slot order (the order `TokenExchange`'s `sold_id`/`bought_id` index into) |
 | `clear_curve_lp_balances` | `(pool, holder) → balance` |
-| `clear_curve_swaps` | `TokenExchange` / `TokenExchangeUnderlying` history |
-| `clear_curve_liquidity` | add/remove liquidity history (token amounts as JSON, `token_supply`) |
+| `clear_curve_swaps` | `TokenExchange` / `TokenExchangeUnderlying` history, with `tx_from` |
+| `clear_curve_liquidity` | add/remove liquidity history (token amounts as JSON, `token_supply`), with `tx_from` |
 
 Every table carries `chain_id`, so one database can hold more than one chain.
 
@@ -157,9 +158,10 @@ on stderr: everything else still works, pools just have to be declared by hand a
 `autoload.config.json` in this folder wires the whole thing declaratively — pass it as the EVMI
 server config and every resource below is created on startup if absent (idempotent):
 
-- the nine **ABIs** (`ClearBaseReserve`, `ClearMetaReserve`, `ClearIOU`, `ClearReserveFactory`,
+- the ten **ABIs** (`ClearBaseReserve`, `ClearMetaReserve`, `ClearIOU`, `ClearReserveFactory`,
   `ClearCurvePoolDeployer`, `CurveStableSwapNG`, `CurveStableSwapFactoryNG`, `ClearOracle`,
-  `PythOracleAdapter` — generated from the deployed artifacts), a **blockchain** (sepolia), a
+  `PythOracleAdapter` — generated from the deployed artifacts — and `ERC20Transfer`, the one
+  `Transfer` event), a **blockchain** (sepolia), a
   **log store** (clickhouse), a
   **pipeline** (`clear`), and the **exporter** (with its Postgres `dsn` and the address→kind
   `contracts` registry);
@@ -172,6 +174,9 @@ server config and every resource below is created on startup if absent (idempote
   announces over RPC and creates the child source itself (see above);
 - the **`ClearReserveFactory`**, both oracle contracts and any externally-deployed Curve pool as
   plain `CONTRACT` sources;
+- **four `TOPIC` sources on the `Transfer` event**, two per router (`ClearBatchRouter`,
+  `ClearAlphaFeeRouter`): the transfers out of it and the transfers into it, of any token (see
+  [swaps sent through a router](#swaps-sent-through-a-router));
 - the plugin itself (via `plugins`: `gitUrl` + optional `gitRef`) — the server clones and
   builds it on startup, then keeps it installed.
 
@@ -186,6 +191,36 @@ go run ./cmd/evm-indexer start --config examples/exporters/clear-defi/autoload.c
 The ABI `content` fields are the minimal event-only ABIs the exporter needs (the `indexed` flags
 match the contracts, which is how EVMI splits topics from data). If you add events, extend both the
 ABI and a handler in `handlers.go`.
+
+## Swaps sent through a router
+
+A reserve's `Swap` names `msg.sender` and `recipient`. For a swap sent through `ClearBatchRouter`
+or `ClearAlphaFeeRouter` both are the router, so the reserve's own rows say nothing of who traded.
+Two things lead back to a person:
+
+- **`tx_from`**, on every history row and every transfer: the account that signed the transaction.
+  It is the trader when a wallet calls the router itself. It is not when a contract does (a Safe,
+  an aggregator's executor).
+- **`clear_token_transfers`**. A router holds nothing between calls: it pulls the input from its
+  caller and sends every output to the recipient. So a transfer from an outside account to a
+  router is what that account paid, and a transfer from a router to an outside account is what
+  that account received, whatever the route did in between and whoever signed. The hops' own
+  movements are in the table too (router to reserve, pool to router, an IOU minted to the router);
+  their other side is a tracked contract (`clear_contracts`) or the zero address.
+
+The plugin does not know which addresses are routers: it keeps every `Transfer` it is handed.
+What it is handed is decided by the sources: a token the protocol issues has its own source and
+every transfer of it arrives; a plain stablecoin has none, and the four `TOPIC` sources ask the
+node only for the transfers whose sender or receiver is a router. A new router is two more
+sources, and nothing in the plugin.
+
+A transfer of a tracked token that touches a router matches two sources. The indexer stores a log
+once, under whichever source read it first, and the plugin routes by the token's address, so it is
+applied once either way.
+
+`scripts/backfill-transfers.sh` fills the table and the `tx_from` / `amounts` columns for the logs
+indexed before they existed (the plugin is never handed a log twice). It is a one-off, dry by
+default, and running it again changes nothing.
 
 ## Example queries
 

@@ -75,7 +75,7 @@ Registering an address only fixes its **routing** — evmi still has to deliver 
    - **Balances & supplies are cumulative deltas** — ERC20 `Transfer` is decomposed into mint (from zero addr → +supply), burn (to zero addr → −supply), or transfer (−from/+to), and `adjustBalance` upserts `balance + delta`. These are correct *only* if indexing starts at/before the contract's first event; starting mid-history yields negative balances (documented limitation).
    - **History rows are idempotent inserts** — swaps, activity, curve liquidity all use `INSERT ... ON CONFLICT (id) DO NOTHING`, keyed by the event id. Safe to reapply.
 
-`dispatch()` in `dispatch.go` is a method on `*clearExporter` that routes by the already-resolved `contractKind` into a **per-contract dispatcher** (`dispatchReserve`/`dispatchIOU`/`dispatchCurve`/`dispatchOracle`/`dispatchFactory`/`dispatchCurveDeployer`/`dispatchCurveFactory`), each of which switches only over the events its contract emits; unhandled events (Approval, Paused/Unpaused, AuthorityUpdated, the adapter's `PriceIdSet`/`OracleUpdated`/`MaxPriceAgeUpdated`, the batch router entirely) fall through and are ignored. Adding an event = add a `case` to the relevant per-contract dispatcher + a handler in `handlers.go` + (usually) a column/table in `schema.go`. Adding a whole contract type also touches the registry (`classify`, `kindFromString`, `contractKind.String()`) and `dispatch`.
+`dispatch()` in `dispatch.go` is a method on `*clearExporter` that routes by the already-resolved `contractKind` into a **per-contract dispatcher** (`dispatchReserve`/`dispatchIOU`/`dispatchCurve`/`dispatchOracle`/`dispatchFactory`/`dispatchCurveDeployer`/`dispatchCurveFactory`), each of which switches only over the events its contract emits; unhandled events (Approval, Paused/Unpaused, AuthorityUpdated, the adapter's `PriceIdSet`/`OracleUpdated`/`MaxPriceAgeUpdated`, the routers' own events) fall through and are ignored. Adding an event = add a `case` to the relevant per-contract dispatcher + a handler in `handlers.go` + (usually) a column/table in `schema.go`. Adding a whole contract type also touches the registry (`classify`, `kindFromString`, `contractKind.String()`) and `dispatch`.
 
 The ABIs in `autoload.config.json` are generated from the contracts repo's deployed artifacts (`ignition/deployments/chain-*/artifacts/*.json`) and are event-only. When the contracts change their logs, regenerate them from those artifacts rather than hand-editing — a missing event is silent (evmi just never decodes it).
 
@@ -153,10 +153,56 @@ Chain access is [`lmittmann/w3`](https://github.com/lmittmann/w3): `w3.Dial` in 
 
 Config: `rpcUrl` (default = `Host.Blockchain().RpcUrl`), `curvePoolAbi` (default `CurveStableSwapNG`), `indexCurvePools` (default true).
 
+## Who traded: `tx_from` and `clear_token_transfers`
+
+A reserve's events name `msg.sender` and the recipient, and for anything sent through
+`ClearBatchRouter` or `ClearAlphaFeeRouter` both are the router. Two additions carry the person:
+
+- **`tx_from`** (`log.TransactionFrom`, lowercased, NULL when the server sends none) on
+  `clear_reserve_swaps`, `clear_reserve_activity`, `clear_curve_swaps`, `clear_curve_liquidity` and
+  on every transfer. The signer is the trader only when a wallet calls the router itself.
+- **`clear_token_transfers`**, written by `recordTransfer` from `NewLogEvent`, **before** the log is
+  routed by its contract: every `Transfer` delivered, whatever emitted it, tracked or not, keyed by
+  the event id. A router holds nothing between calls, so outside account → router is what that
+  account paid and router → outside account is what it received, exact for any route. The plugin
+  takes no list of routers: readers (clear-app-api) know them and tell an outside account from a
+  hop's own movement by the other side being in `clear_contracts` or the zero address.
+
+What reaches the table is decided by the sources. A token the protocol issues has its own source,
+so every transfer of it arrives. A plain stablecoin has none: `autoload.config.json` and
+`deploy/config.prod.json` carry four `TOPIC` sources on the `Transfer` topic (ABI `ERC20Transfer`),
+two per router, filtered on the sender (`topicFilters: [router]`) or the receiver
+(`["", router]`), each address left-padded to 32 bytes. A new router is two more sources.
+
+Three things follow, and they bite:
+
+- **A log can arrive under an ABI name that says nothing about its contract.** A transfer of a
+  tracked token that touches a router matches the token's source and a router source; the log store
+  keeps it once, under whichever read it first. Routing is by address, so it is applied once either
+  way — but `resolveKind` must not remember "unknown" off a `Transfer`, or a token first seen
+  through a router source would be hidden from its own source until the next restart.
+- **Those transfers can arrive late.** Each source has its own export cursor, so a share minted to
+  the router can land after the flow event of its transaction, or after later events of the
+  reserve. `handleTransfer` therefore snapshots the reserve on a mint or burn that came through a
+  router source (`classify(log.ContractName) == unknownKind`), and `resnapshotReserveValue` rewrites
+  the reserve's latest row under that row's own block when it is already past the transfer's. A
+  share transfer from the reserve's own source still does not snapshot (see below).
+- **The plugin is never handed a log twice**, so a column or table added later stays empty for
+  what was already processed. `scripts/backfill-transfers.sh` fills `clear_token_transfers`,
+  `tx_from` and `amounts` from the indexer's log store (`evm_logs`), idempotently; it has to say
+  what `recordTransfer` and `setActivityAmounts` say, so change them together.
+
+`clear_reserve_activity.amounts` (JSONB, `[{"asset","amount"}]`, zero amounts left out) is what a
+base reserve's balanced `Deposit`/`Withdraw` moved per asset: the event's positional `amounts[]`
+resolved through `clear_reserve_assets.position`, which the row's scalar columns cannot hold. NULL
+on every other action; a meta reserve's two legs are in `amount` (BaseLP) and `amount2` (native).
+`asset2` is the token `amount2` is in on a rebalance (its `tokenOut`), which a reserve of more than
+two assets does not let a reader infer.
+
 ## Time-series / history tables (for charting)
 
 - **`clear_oracle_price_history`** — **every** price update, one row per `ClearOracleRateChanged`, keyed by event `id` (`ON CONFLICT (id) DO NOTHING`, redelivery-safe). Recorded in `handleOracleRate`, *not* in `handleOraclePublish`, to avoid a duplicate point per refresh (every price write funnels through `ClearOracleRateChanged`).
-- **`clear_reserve_value_history`** — **daily** granularity, PK `(reserve, day)` where `day` is the UTC date of the block timestamp: `total_assets` (gross), `iou_debt`, `nav` (= gross − debt, the denominator the contract prices LP shares with) and `total_supply`. All four are read from the `clear_reserve_values` view (below). `snapshotReserveValue` upserts the day's row; the `ON CONFLICT … WHERE existing.block_number <= EXCLUDED.block_number` guard keeps the highest-block snapshot, so each row is that day's **end-of-day** value. It's called at the end of **every** reserve flow handler (deposit/withdraw/single/rebalance/swap/IOU/flash), for both reserve types, *after* that event's balance/supply mutations, so each snapshot is internally consistent. It is deliberately **not** called from `handleTransfer`: every reserve LP mint/burn is paired with a flow event in the same block, and snapshotting at the bare `Transfer` would capture new supply against stale assets.
+- **`clear_reserve_value_history`** — **daily** granularity, PK `(reserve, day)` where `day` is the UTC date of the block timestamp: `total_assets` (gross), `iou_debt`, `nav` (= gross − debt, the denominator the contract prices LP shares with) and `total_supply`. All four are read from the `clear_reserve_values` view (below). `snapshotReserveValue` upserts the day's row; the `ON CONFLICT … WHERE existing.block_number <= EXCLUDED.block_number` guard keeps the highest-block snapshot, so each row is that day's **end-of-day** value. It's called at the end of **every** reserve flow handler (deposit/withdraw/single/rebalance/swap/IOU/flash), for both reserve types, *after* that event's balance/supply mutations, so each snapshot is internally consistent. It is deliberately **not** called from `handleTransfer` for a reserve's own share: every reserve LP mint/burn is paired with a flow event in the same block, and snapshotting at the bare `Transfer` would capture new supply against stale assets. The two exceptions: an IOU's mint or burn (its supply is the reserve's debt, and `IOUMinted`/`IOURedeemed` snapshot before that `Transfer` lands), and a share mint or burn that came through a router source (see above).
 
   A meta reserve's row only moves when the **meta** reserve emits something. Its value depends on the base reserve's NAV, so between two meta events a base-side move leaves the stored figure stale until the meta's next flow event — inherent to event-driven snapshots, not a gap in the deltas.
 

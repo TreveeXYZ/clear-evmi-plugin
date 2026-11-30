@@ -259,6 +259,13 @@ func (e *clearExporter) NewLogEvent(log exporter.LogEvent) error {
 		return tx.Rollback() // already processed
 	}
 
+	// Every ERC20 transfer the plugin is handed is kept, whatever token emitted
+	// it, tracked or not, before the log is routed by its contract.
+	if err := recordTransfer(tx, log); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("transfer %s (%s): %w", log.Address, log.Id, err)
+	}
+
 	k, err := e.resolveKind(tx, log)
 	if err != nil {
 		tx.Rollback()

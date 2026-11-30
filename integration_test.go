@@ -69,7 +69,7 @@ var allTables = []string{
 	"clear_protocol_config", "clear_iou_tokens",
 	"clear_iou_balances", "clear_oracle_prices", "clear_oracle_price_history",
 	"clear_curve_pools", "clear_curve_pool_coins", "clear_curve_lp_balances",
-	"clear_curve_swaps", "clear_curve_liquidity",
+	"clear_curve_swaps", "clear_curve_liquidity", "clear_token_transfers",
 }
 
 // stubCurveNode stands in for the chain's RPC endpoint on the Curve factory path:

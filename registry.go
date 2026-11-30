@@ -116,7 +116,11 @@ func (e *clearExporter) loadRegistry() error {
 // first sight of an address it falls back to classifying the ABI name once, caches
 // the result in memory, and (for a known kind) persists it as a dynamic contract —
 // so classification happens at most once per address, never per event. The
-// classify() result is cached even when unknown to avoid re-work.
+// classify() result is cached even when unknown to avoid re-work — except off a
+// Transfer: a transfer can reach the plugin through a source that watches the
+// routers rather than the token, under an ABI name that says nothing about the
+// contract (see recordTransfer). Remembering "unknown" off such a log would hide
+// the contract from its own source until the next restart.
 func (e *clearExporter) resolveKind(tx *sql.Tx, log exporter.LogEvent) (contractKind, error) {
 	addr := normAddr(log.Address)
 
@@ -128,10 +132,13 @@ func (e *clearExporter) resolveKind(tx *sql.Tx, log exporter.LogEvent) (contract
 	}
 
 	k = classify(log.ContractName)
-	e.rememberKind(addr, k)
 	if k == unknownKind {
+		if log.EventName != "Transfer" {
+			e.rememberKind(addr, k)
+		}
 		return k, nil
 	}
+	e.rememberKind(addr, k)
 	if err := e.persistContract(tx, log.ChainId, addr, k, "dynamic", log.BlockNumber); err != nil {
 		return k, err
 	}

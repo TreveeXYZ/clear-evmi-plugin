@@ -30,8 +30,10 @@ FROM ${GO_IMAGE} AS server
 # is cut down to its host before it is logged: no provider key in the logs).
 # a0e75d0 = dd4743f plus fork PR #6: the statements the database library
 # logs go through the same cut.
+# db8da6f = a0e75d0 plus fork PR #7: two topic sources on one event are told
+# apart by their filters, so the four router sources all load.
 ARG EVMI_REPO=https://github.com/TreveeXYZ/go-evm-indexer.git
-ARG EVMI_REF=a0e75d08dd8dc4ba4ebf413ef954d392ecf12cdd
+ARG EVMI_REF=db8da6f98a8abe98212eaf3add1c201836eda551
 RUN git clone --filter=blob:none ${EVMI_REPO} /src \
  && cd /src && git checkout --quiet ${EVMI_REF} \
  && go build -o /evm-indexer ./cmd/evm-indexer

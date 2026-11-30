@@ -147,14 +147,18 @@ func TestTransfersAndSigner(t *testing.T) {
 			"amountIn": "10", "amountOut": "10", "iouTotal": "0", "traderIOU": "0", "treasuryIOU": "0", "lpIOU": "0"}),
 		mkLog(206, 0, XFER, reserve, "Transfer", map[string]string{"from": zeroAddr, "to": router, "value": "90"}),
 	}
+	late = append(late, mkLog(208, 0, R, reserve, "Rebalanced", map[string]string{
+		"caller": bob, "tokenIn": usdt, "tokenOut": usdc, "recipient": bob, "amountIn": "5", "amountOut": "5"}))
 	for _, l := range late {
 		if err := e.NewLogEvent(l); err != nil {
 			t.Fatalf("log %s %s: %v", l.Id, l.EventName, err)
 		}
 	}
+	eq(t, db, "a rebalance names its output token", `SELECT count(*) FROM clear_reserve_activity
+		WHERE action='rebalance' AND asset=$1 AND asset2=$2 AND amount=5 AND amount2=5`, normAddr(usdt), normAddr(usdc))
 	eq(t, db, "share supply", `SELECT count(*) FROM clear_reserves WHERE address=$1 AND lp_supply=2090`, normAddr(reserve))
 	eq(t, db, "the day's row carries the supply and keeps its block", `SELECT count(*) FROM clear_reserve_value_history
-		WHERE reserve=$1 AND block_number=207 AND total_supply=2090`, normAddr(reserve))
+		WHERE reserve=$1 AND block_number=208 AND total_supply=2090`, normAddr(reserve))
 	if n := count(t, db, `SELECT count(*) FROM clear_reserve_value_history WHERE reserve=$1`, normAddr(reserve)); n != 1 {
 		t.Errorf("value history rows: got %d, want 1 (one day)", n)
 	}

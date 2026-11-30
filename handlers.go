@@ -667,9 +667,14 @@ func handleRebalanced(tx *sql.Tx, log exporter.LogEvent, k contractKind) error {
 	if err := snapshotReserveValue(tx, reserve, log); err != nil {
 		return err
 	}
-	return insertActivity(tx, log, reserve, "rebalance",
+	if err := insertActivity(tx, log, reserve, "rebalance",
 		normAddr(a["caller"]), normAddr(a["recipient"]), normAddr(a["tokenIn"]),
-		num(a, "amountIn"), num(a, "amountOut"), "0", "0")
+		num(a, "amountIn"), num(a, "amountOut"), "0", "0"); err != nil {
+		return err
+	}
+	// amount2 is paid in tokenOut, which a reserve of more than two assets does
+	// not let a reader infer from tokenIn.
+	return exec(tx, `UPDATE clear_reserve_activity SET asset2 = $2 WHERE id = $1`, log.Id, nullEmpty(normAddr(a["tokenOut"])))
 }
 
 func handleFlashLoan(tx *sql.Tx, log exporter.LogEvent, k contractKind) error {

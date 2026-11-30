@@ -8,7 +8,7 @@
 #   - tx_from on clear_reserve_swaps, clear_reserve_activity, clear_curve_swaps
 #     and clear_curve_liquidity: the account that signed the transaction.
 #   - clear_reserve_activity.amounts: the per-asset amounts of a base reserve's
-#     balanced deposits and withdrawals.
+#     balanced deposits and withdrawals; asset2: the output token of a rebalance.
 #
 # It reads the indexer's log store (evm_logs) and writes the plugin's database,
 # in one transaction. It only ever adds: a transfer already there is left alone,
@@ -135,6 +135,15 @@ WITH parts AS (
 ), u AS (
     UPDATE clear_reserve_activity a SET amounts = legs.amounts
     FROM legs WHERE a.id = legs.id
+    RETURNING 1
+) SELECT count(*) FROM u;
+
+\echo output token set on rebalances:
+WITH u AS (
+    UPDATE clear_reserve_activity a SET asset2 = lower(btrim(l.args->>'tokenOut'))
+    FROM bf_logs l
+    WHERE l.id = a.id AND l.event = 'Rebalanced' AND a.action = 'rebalance' AND a.asset2 IS NULL
+      AND COALESCE(l.args->>'tokenOut', '') <> ''
     RETURNING 1
 ) SELECT count(*) FROM u;
 

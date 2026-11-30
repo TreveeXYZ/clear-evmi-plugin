@@ -273,8 +273,11 @@ CREATE INDEX IF NOT EXISTS clear_reserve_activity_action ON clear_reserve_activi
 -- {"asset","amount"} per asset in the token's own units. The event carries them as
 -- a positional array, which the row's scalar columns cannot hold. NULL on every
 -- other action and on rows written before the column existed.
+-- asset2: the token amount2 is in when the row has two, which is a rebalance's
+-- tokenOut. NULL on every other action.
 ALTER TABLE clear_reserve_activity ADD COLUMN IF NOT EXISTS tx_from TEXT;
 ALTER TABLE clear_reserve_activity ADD COLUMN IF NOT EXISTS amounts JSONB;
+ALTER TABLE clear_reserve_activity ADD COLUMN IF NOT EXISTS asset2 TEXT;
 CREATE INDEX IF NOT EXISTS clear_reserve_activity_tx_from ON clear_reserve_activity (chain_id, tx_from);
 CREATE INDEX IF NOT EXISTS clear_reserve_activity_tx_hash ON clear_reserve_activity (chain_id, tx_hash);
 

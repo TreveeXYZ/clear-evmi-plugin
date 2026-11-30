@@ -196,6 +196,8 @@ Three things follow, and they bite:
 base reserve's balanced `Deposit`/`Withdraw` moved per asset: the event's positional `amounts[]`
 resolved through `clear_reserve_assets.position`, which the row's scalar columns cannot hold. NULL
 on every other action; a meta reserve's two legs are in `amount` (BaseLP) and `amount2` (native).
+`asset2` is the token `amount2` is in on a rebalance (its `tokenOut`), which a reserve of more than
+two assets does not let a reader infer.
 
 ## Time-series / history tables (for charting)
 

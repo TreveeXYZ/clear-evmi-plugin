@@ -27,7 +27,7 @@ registered for indexing through the host API — see
 | `clear_reserve_assets` | reserve's assets + their IOU token and `iou_supply` (from `AssetAdded`); for a **meta** reserve, its two legs with each leg's target `weight` in bps |
 | `clear_reserve_token_balances` | a reserve's physical ERC20 holdings per asset (base reserves per asset, meta reserves per leg), reconstructed from event token-flows |
 | `clear_reserve_swaps` | depeg `Swap` history (amounts + IOU split), with `tx_from`, the account that signed the transaction |
-| `clear_reserve_activity` | deposits, withdrawals, single-asset ops, rebalances, IOU mint/redeem, flash loans, with `tx_from` and, for a base reserve's balanced deposit or withdrawal, the per-asset `amounts` |
+| `clear_reserve_activity` | deposits, withdrawals, single-asset ops, rebalances, IOU mint/redeem, flash loans, with `tx_from`, for a base reserve's balanced deposit or withdrawal the per-asset `amounts`, and for a rebalance its output token (`asset2`) |
 | `clear_token_transfers` | every ERC20 `Transfer` delivered: all of them for the tokens the protocol issues (reserve shares, IOUs, pool shares), and for a plain stablecoin the ones into or out of a Clear router. This is where a swap sent through a router is attributed to the account that paid and the one that received |
 | `clear_reserve_value_history` | daily end-of-day `total_assets` / `iou_debt` / `nav` / `total_supply` per reserve, both types (for TVL and share-price charts) |
 | `clear_reserve_par_values`, `clear_reserve_values` | *views* — live reserve valuation mirroring each contract's own views; a meta reserve's BaseLP leg is priced at the base reserve's NAV/share |

@@ -505,6 +505,7 @@ CREATE INDEX IF NOT EXISTS clear_curve_swaps_pool_block ON clear_curve_swaps (ch
 ALTER TABLE clear_curve_swaps ADD COLUMN IF NOT EXISTS tx_from TEXT;
 CREATE INDEX IF NOT EXISTS clear_curve_swaps_buyer ON clear_curve_swaps (chain_id, buyer);
 CREATE INDEX IF NOT EXISTS clear_curve_swaps_tx_hash ON clear_curve_swaps (chain_id, tx_hash);
+CREATE INDEX IF NOT EXISTS clear_curve_swaps_tx_from ON clear_curve_swaps (chain_id, tx_from);
 
 -- Curve liquidity history (Add / Remove / RemoveOne / RemoveImbalance). The
 -- token_amounts/fees arrays are stored as JSON (evmi serializes uint256[] as a
@@ -529,6 +530,8 @@ CREATE TABLE IF NOT EXISTS clear_curve_liquidity (
 CREATE INDEX IF NOT EXISTS clear_curve_liquidity_pool_block ON clear_curve_liquidity (chain_id, pool, block_number);
 ALTER TABLE clear_curve_liquidity ADD COLUMN IF NOT EXISTS tx_from TEXT;
 CREATE INDEX IF NOT EXISTS clear_curve_liquidity_provider ON clear_curve_liquidity (chain_id, provider);
+CREATE INDEX IF NOT EXISTS clear_curve_liquidity_tx_hash ON clear_curve_liquidity (chain_id, tx_hash);
+CREATE INDEX IF NOT EXISTS clear_curve_liquidity_tx_from ON clear_curve_liquidity (chain_id, tx_from);
 
 -- Reserve valuation, in normalized 18-decimal units. Two layers, because a meta
 -- reserve's BaseLP leg is priced off the BASE reserve's NAV/share and redemption

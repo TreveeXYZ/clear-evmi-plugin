@@ -199,6 +199,17 @@ on every other action; a meta reserve's two legs are in `amount` (BaseLP) and `a
 `asset2` is the token `amount2` is in on a rebalance (its `tokenOut`), which a reserve of more than
 two assets does not let a reader infer.
 
+## Block times (`clear_blocks`)
+
+One row per block the plugin was handed any log from: `(chain_id, block_number) → block_timestamp`,
+the header's unix seconds (`log.BlockTimestamp`). The swap, activity and liquidity tables carry a
+block number and no time; readers (clear-app-api) date a row by looking its block up here, exactly,
+where they used to take the nearest earlier oracle or value-history row (up to tens of minutes off).
+`recordBlock` (`main.go`) writes it inside the log's transaction, once per block: `lastBlock`
+remembers the block only after that transaction commits. The oracle's price writes reach the plugin
+too, so the newest row is also how far the indexer has delivered. Rows from before the table existed
+come from `scripts/backfill-blocks.sh` (reads `evm_logs`, adds only).
+
 ## Time-series / history tables (for charting)
 
 - **`clear_oracle_price_history`** — **every** price update, one row per `ClearOracleRateChanged`, keyed by event `id` (`ON CONFLICT (id) DO NOTHING`, redelivery-safe). Recorded in `handleOracleRate`, *not* in `handleOraclePublish`, to avoid a duplicate point per refresh (every price write funnels through `ClearOracleRateChanged`).

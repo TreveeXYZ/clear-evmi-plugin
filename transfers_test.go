@@ -99,6 +99,15 @@ func TestTransfersAndSigner(t *testing.T) {
 		}
 	}
 
+	// Every block the plugin was handed a log from is dated, once, with the
+	// header's time.
+	if n := count(t, db, `SELECT count(*) FROM clear_blocks`); n != 5 {
+		t.Errorf("clear_blocks: %d rows, want 5 (200, 201, 202, 204, 205)", n)
+	}
+	if n := count(t, db, `SELECT count(*) FROM clear_blocks WHERE chain_id = 1 AND block_number = 202 AND block_timestamp = $1`, int64(blockTs(202))); n != 1 {
+		t.Errorf("block 202 not dated with its header time")
+	}
+
 	// Every transfer delivered, once: 1 share mint, 6 of the routed swap, 1 share
 	// transfer, 2 of the late IOU.
 	if n := count(t, db, `SELECT count(*) FROM clear_token_transfers`); n != 10 {

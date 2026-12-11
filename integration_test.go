@@ -63,7 +63,7 @@ const (
 )
 
 var allTables = []string{
-	"clear_processed_events", "clear_contracts", "clear_tokens", "clear_reserves", "clear_reserve_lp_balances",
+	"clear_processed_events", "clear_blocks", "clear_contracts", "clear_tokens", "clear_reserves", "clear_reserve_lp_balances",
 	"clear_reserve_assets", "clear_reserve_token_balances", "clear_reserve_swaps",
 	"clear_reserve_activity", "clear_reserve_value_history", "clear_reserve_settings",
 	"clear_protocol_config", "clear_iou_tokens",

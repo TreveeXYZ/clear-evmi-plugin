@@ -26,6 +26,20 @@ CREATE TABLE IF NOT EXISTS clear_processed_events (
     chain_id BIGINT NOT NULL
 );
 
+-- Block times: one row per block the plugin was handed a log from, with the
+-- block header's unix seconds. The flow tables (swaps, activity, liquidity)
+-- carry a block number and no time, so a reader dates a row here, exactly. The
+-- oracle's price writes reach the plugin too, so the newest row is also how far
+-- the indexer has delivered. Rows from before this table existed are filled by
+-- scripts/backfill-blocks.sh, from the indexer's log store.
+CREATE TABLE IF NOT EXISTS clear_blocks (
+    chain_id        BIGINT NOT NULL,
+    block_number    BIGINT NOT NULL,
+    block_timestamp BIGINT NOT NULL,
+    PRIMARY KEY (chain_id, block_number)
+);
+CREATE INDEX IF NOT EXISTS clear_blocks_time ON clear_blocks (chain_id, block_timestamp);
+
 -- Tracked-contracts registry (address -> kind), the source of truth for routing.
 -- The exporter looks up a log's contract by ADDRESS here instead of re-classifying
 -- its ABI name on every event. Seeded from pluginConfig.contracts on Init

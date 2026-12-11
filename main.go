@@ -106,6 +106,13 @@ type clearExporter struct {
 	curvePoolAbi    string
 	abiMu           sync.Mutex
 	curveAbiID      uint64
+
+	// lastBlock is the last block whose time is known to be in clear_blocks,
+	// per chain: the logs of one block arrive together, so its row is written
+	// once, not once per log. Set only after the transaction that wrote it
+	// commits.
+	blockMu   sync.Mutex
+	lastBlock map[uint64]uint64
 }
 
 var (
@@ -259,6 +266,21 @@ func (e *clearExporter) NewLogEvent(log exporter.LogEvent) error {
 		return tx.Rollback() // already processed
 	}
 
+	wrote, err := e.recordBlock(tx, log)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("block %d (%s): %w", log.BlockNumber, log.Id, err)
+	}
+	commit := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if wrote {
+			e.noteBlock(log)
+		}
+		return nil
+	}
+
 	// Every ERC20 transfer the plugin is handed is kept, whatever token emitted
 	// it, tracked or not, before the log is routed by its contract.
 	if err := recordTransfer(tx, log); err != nil {
@@ -274,14 +296,45 @@ func (e *clearExporter) NewLogEvent(log exporter.LogEvent) error {
 	if k == unknownKind {
 		// Log from an untracked contract: nothing to materialize. The id stays
 		// claimed so we don't revisit it.
-		return tx.Commit()
+		return commit()
 	}
 
 	if err := e.dispatch(tx, log, k); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("event %s (%s): %w", log.EventName, log.Id, err)
 	}
-	return tx.Commit()
+	return commit()
+}
+
+// recordBlock keeps the block's time in clear_blocks, the one place a reader
+// dates a row from: the swap, activity and liquidity tables carry a block
+// number and no time. Every log the plugin is handed counts, the oracle's
+// price writes included, so the table also says how far the indexer has
+// delivered. A log with no time (a server too old to send it) writes nothing.
+// It reports whether it wrote, so the block is remembered only once the
+// transaction holding the row commits.
+func (e *clearExporter) recordBlock(tx *sql.Tx, log exporter.LogEvent) (bool, error) {
+	if log.BlockTimestamp == 0 {
+		return false, nil
+	}
+	e.blockMu.Lock()
+	known := e.lastBlock[log.ChainId] == log.BlockNumber
+	e.blockMu.Unlock()
+	if known {
+		return false, nil
+	}
+	_, err := tx.Exec(`INSERT INTO clear_blocks (chain_id, block_number, block_timestamp)
+	    VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, log.ChainId, log.BlockNumber, log.BlockTimestamp)
+	return err == nil, err
+}
+
+func (e *clearExporter) noteBlock(log exporter.LogEvent) {
+	e.blockMu.Lock()
+	defer e.blockMu.Unlock()
+	if e.lastBlock == nil {
+		e.lastBlock = map[uint64]uint64{}
+	}
+	e.lastBlock[log.ChainId] = log.BlockNumber
 }
 
 func (e *clearExporter) Close() error {
